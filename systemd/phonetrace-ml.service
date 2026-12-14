@@ -1,0 +1,21 @@
+[Unit]
+Description=phonetrace ML shadow mode (learned per-minute classifier)
+After=phonetrace-collector.service
+Wants=phonetrace-collector.service
+
+[Service]
+Environment=OMP_NUM_THREADS=2
+ExecStart=/opt/phonetrace/.venv/bin/python -u /opt/phonetrace/ml.py live
+User=phonetrace
+Group=phonetrace
+NoNewPrivileges=true
+Restart=always
+RestartSec=30
+# the server also carries Xray, NiniCall & co.: this one always yields
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=100%
+MemoryMax=1G
+
+[Install]
+WantedBy=multi-user.target

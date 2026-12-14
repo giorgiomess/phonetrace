@@ -1,0 +1,21 @@
+[Unit]
+Description=phonetrace collector (conntrack + DNS/SNI for the iPhone WireGuard peer)
+After=network-online.target wg-quick@wg0.service
+Wants=network-online.target
+
+[Service]
+Environment=PT_PEER=10.0.11.20 PT_NFLOG_GROUP=7
+ExecStartPre=+/opt/phonetrace/nflog.sh add
+ExecStart=/usr/bin/python3 -u /opt/phonetrace/collector.py
+ExecStopPost=+/opt/phonetrace/nflog.sh del
+User=phonetrace
+Group=phonetrace
+SupplementaryGroups=wireshark
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+Restart=always
+RestartSec=5
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

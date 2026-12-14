@@ -1,0 +1,476 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>phonetrace</title>
+<style>
+:root {
+  --bg: #f6f7f9; --card: #ffffff; --text: #16181d; --muted: #6b7280; --line: #e5e7eb;
+  --track: #eef0f3; --rest: #c9ced6; --accent: #3b5bdb; --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1115; --card: #171a21; --text: #e6e8ec; --muted: #8b93a1; --line: #262b35;
+          --track: #1e222b; --rest: #3a404c; --accent: #7c9cff; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+       font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+         padding: 14px 16px; border-bottom: 1px solid var(--line); background: var(--card);
+         position: sticky; top: 0; z-index: 5; }
+h1 { font-size: 17px; margin: 0; letter-spacing: -.01em; }
+h1 small { color: var(--muted); font-weight: 400; margin-left: 6px; }
+.live { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #2fb344;
+        margin-right: 6px; vertical-align: middle; }
+.live.off { background: var(--rest); }
+.controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+button, input[type=date] { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line);
+         border-radius: 8px; padding: 5px 10px; cursor: pointer; }
+button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+main { max-width: 1200px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; min-width: 0; }
+.card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.stat .v { font-size: 22px; font-weight: 650; letter-spacing: -.02em; }
+.stat .l { color: var(--muted); font-size: 12px; }
+.tabs { display: flex; gap: 6px; }
+.grid2 { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; }
+@media (max-width: 860px) { .grid2 { grid-template-columns: 1fr; } }
+
+/* timeline */
+.tl { position: relative; height: 44px; background: var(--track); border-radius: 8px; overflow: hidden; }
+.seg { position: absolute; top: 0; bottom: 0; cursor: pointer; border-right: 1px solid var(--card); }
+.seg.rest { background: var(--rest); opacity: .45; }
+.seg.sel { outline: 2px solid var(--text); outline-offset: -2px; z-index: 2; }
+.strip { position: relative; height: 46px; margin-top: 6px; }
+.bar { position: absolute; bottom: 0; border-radius: 1px 1px 0 0; min-height: 1px; }
+.ticks { position: relative; height: 18px; color: var(--muted); font-size: 11px; margin-top: 2px; }
+.ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.now { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #e03131; z-index: 3; }
+.legend { display: flex; flex-wrap: wrap; gap: 10px 14px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+.dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+#tip { position: fixed; pointer-events: none; background: var(--text); color: var(--bg); padding: 6px 9px;
+       border-radius: 7px; font-size: 12px; display: none; z-index: 20; max-width: 280px; }
+
+/* session log */
+.log { display: flex; flex-direction: column; gap: 6px; max-height: 560px; overflow: auto; }
+.ses { display: grid; grid-template-columns: 4px 1fr auto; gap: 10px; align-items: center; padding: 8px 10px;
+       border-radius: 8px; cursor: pointer; border: 1px solid transparent; }
+.ses:hover { background: var(--track); }
+.ses.sel { border-color: var(--accent); }
+.ses .c { align-self: stretch; border-radius: 2px; }
+.ses .t { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; }
+.ses .a { font-weight: 600; }
+.ses.rest .a { font-weight: 400; color: var(--muted); }
+.ses .m { text-align: right; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.conf { display: inline-block; height: 4px; border-radius: 2px; background: var(--accent); vertical-align: middle; margin-left: 6px; opacity: .7; }
+
+/* per-app bars */
+.apps { display: flex; flex-direction: column; gap: 8px; }
+.app { display: grid; grid-template-columns: 130px 1fr 54px; gap: 8px; align-items: center; font-size: 13px; }
+.app .n { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.app .b { height: 10px; border-radius: 5px; }
+.app .x { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* tables */
+.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.tbl th { text-align: left; color: var(--muted); font-weight: 500; padding: 4px 6px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--card); }
+.tbl td { padding: 4px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.tbl td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tbl .host { font-family: var(--mono); word-break: break-all; }
+.wrap { overflow: auto; max-height: 520px; }
+.pill { display: inline-block; padding: 0 7px; border-radius: 9px; font-size: 11.5px; white-space: nowrap; color: #fff; }
+.pill.k-system, .pill.k-ads, .pill.k-shared, .pill.k-unknown { color: var(--text); background: var(--track) !important; }
+.muted { color: var(--muted); }
+.mono { font-family: var(--mono); font-size: 12px; }
+#detailTitle { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
+.hidden { display: none !important; }
+.tl.truth { height: 14px; border-radius: 5px; }
+.sub { color: var(--muted); font-size: 12px; margin: 10px 0 4px; }
+.evalrow { display: grid; grid-template-columns: 110px 1fr 1fr 70px; gap: 10px; align-items: center; font-size: 13px; padding: 3px 0; }
+.meter { height: 8px; background: var(--track); border-radius: 4px; overflow: hidden; }
+.meter > div { height: 100%; border-radius: 4px; }
+.empty { color: var(--muted); padding: 18px 0; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span class="live off" id="liveDot"></span>phonetrace <small id="subtitle">iPhone · WireGuard</small></h1>
+  <div class="controls">
+    <div class="tabs">
+      <button data-tab="timeline" class="on">Timeline</button>
+      <button data-tab="live">Connessioni live</button>
+    </div>
+    <span class="muted">·</span>
+    <button data-range="3h">3 ore</button>
+    <button data-range="today" class="on">Oggi</button>
+    <button data-range="24h">24 ore</button>
+    <button id="prevDay" title="Giorno precedente">‹</button>
+    <input type="date" id="day">
+    <button id="nextDay" title="Giorno successivo">›</button>
+  </div>
+</header>
+
+<main id="timelineView">
+  <section class="card stats" id="stats"></section>
+
+  <section class="card">
+    <h2>Timeline</h2>
+    <div class="tl" id="tl"></div>
+    <div class="strip" id="strip"></div>
+    <div class="ticks" id="ticks"></div>
+    <div id="mlWrap" class="hidden">
+      <div class="sub">Stima del modello ML · modalità ombra <span id="mlInfo"></span></div>
+      <div class="tl truth" id="mlTl"></div>
+    </div>
+    <div id="truthWrap" class="hidden">
+      <div class="sub">Verità da Comandi Rapidi (app realmente aperte)</div>
+      <div class="tl truth" id="truthTl"></div>
+    </div>
+    <div class="legend" id="legend"></div>
+  </section>
+
+  <div class="grid2">
+    <section class="card">
+      <h2>Log attività</h2>
+      <div class="log" id="log"></div>
+    </section>
+    <section class="card">
+      <h2>Tempo per attività</h2>
+      <div class="apps" id="apps"></div>
+    </section>
+  </div>
+
+  <section class="card hidden" id="evalCard">
+    <h2>Accuratezza · periodo di training</h2>
+    <div id="evalBody"></div>
+  </section>
+
+  <section class="card">
+    <h2>Dettaglio</h2>
+    <p id="detailTitle"></p>
+    <p class="muted" id="detailSub" style="margin:0 0 10px"></p>
+    <div class="wrap"><table class="tbl" id="hosts"></table></div>
+  </section>
+</main>
+
+<main id="liveView" class="hidden">
+  <section class="card">
+    <h2>Ultime connessioni <span class="muted" style="text-transform:none;letter-spacing:0">· aggiornamento ogni 10 s</span></h2>
+    <div class="wrap" style="max-height:none"><table class="tbl" id="flows"></table></div>
+  </section>
+</main>
+
+<div id="tip"></div>
+
+<script>
+const BRAND = {
+  instagram: "#d6337a", facebook: "#1877f2", whatsapp: "#25d366", messenger: "#a033ff", threads: "#555",
+  meta: "#4267b2", telegram: "#229ed9", youtube: "#ff0033", spotify: "#1db954", netflix: "#e50914",
+  tiktok: "#111", reddit: "#ff4500", x: "#444", linkedin: "#0a66c2", twitch: "#9146ff", discord: "#5865f2",
+  chatgpt: "#10a37f", claude: "#d97757", outlook: "#0078d4", teams: "#5b5fc7", zoom: "#2d8cff",
+  gmail: "#ea4335", "google-maps": "#34a853", google: "#4285f4", "apple-maps": "#30b0c7",
+  appstore: "#0d84ff", "apple-music": "#fa2d48", "apple-tv": "#333", "voip-media": "#f59f00",
+  web: "#7048e8", amazon: "#ff9900", primevideo: "#00a8e1", signal: "#3a76f0",
+};
+const FALLBACK = ["#0ca678", "#f08c00", "#ae3ec9", "#1c7ed6", "#e8590c", "#5c940d", "#c2255c", "#1098ad"];
+const color = (lb) => {
+  if (lb === "rest") return "var(--rest)";
+  if (BRAND[lb]) return BRAND[lb];
+  let h = 0; for (const c of lb) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return FALLBACK[h % FALLBACK.length];
+};
+
+let LABELS = {};
+let range = { mode: "today", from: 0, to: 0 };
+let tab = "timeline";
+let selected = null;   // {from, to, title} or null = whole range
+let timer = null;
+
+const $ = (id) => document.getElementById(id);
+const api = (path) => fetch(path).then((r) => r.json());
+const hm = (ts) => new Date(ts * 1000).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
+const hms = (ts) => new Date(ts * 1000).toLocaleTimeString("it-IT");
+const dayStr = (d) => d.toLocaleDateString("it-IT", { weekday: "long", day: "numeric", month: "long" });
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const mins = (m) => m >= 60 ? `${Math.floor(m / 60)}h ${String(Math.round(m % 60)).padStart(2, "0")}m` : `${Math.round(m)} min`;
+function bytes(n) {
+  n = n || 0;
+  const u = ["B", "KB", "MB", "GB"]; let i = 0;
+  while (n >= 1024 && i < 3) { n /= 1024; i++; }
+  return i ? `${n.toFixed(n < 10 ? 1 : 0)} ${u[i]}` : `${n} B`;
+}
+const title = (lb) => (LABELS[lb] && LABELS[lb].title) || lb || "sconosciuto";
+const kind = (lb) => (LABELS[lb] && LABELS[lb].kind) || "unknown";
+const pill = (lb) => lb ? `<span class="pill k-${kind(lb)}" style="background:${color(lb)}">${esc(title(lb))}</span>` : `<span class="pill k-unknown">?</span>`;
+
+function computeRange() {
+  const now = Date.now() / 1000;
+  if (range.mode === "3h") { range.from = now - 3 * 3600; range.to = now; }
+  else if (range.mode === "24h") { range.from = now - 86400; range.to = now; }
+  else {
+    const d = range.mode === "today" ? new Date() : new Date($("day").value + "T00:00:00");
+    d.setHours(0, 0, 0, 0);
+    range.from = d.getTime() / 1000; range.to = range.from + 86400;
+    if (range.mode === "today") $("day").valueAsDate = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+  }
+  const live = range.to >= now - 60 && range.from <= now;
+  $("liveDot").classList.toggle("off", !live);
+  return live;
+}
+
+function setRangeButtons() {
+  document.querySelectorAll("[data-range]").forEach((b) => b.classList.toggle("on", b.dataset.range === range.mode));
+}
+
+async function loadTimeline() {
+  const live = computeRange();
+  const q = `from=${range.from}&to=${range.to}`;
+  const [sessions, windows, truthIv, ev, mlw, mlMeta] = await Promise.all([api(`/api/sessions?${q}`), api(`/api/windows?${q}`),
+    api(`/api/truth_intervals?${q}`), api(`/api/eval?${q}`), api(`/api/ml_windows?${q}`), api("/api/ml_meta")]);
+  renderStats(sessions);
+  renderTimeline(sessions, windows, live);
+  renderML(mlw, mlMeta);
+  renderTruth(truthIv);
+  renderEval(ev);
+  renderLog(sessions);
+  renderApps(sessions);
+  await loadDetail();
+}
+
+function clip(s) {
+  const a = Math.max(s.ts_start, range.from), b = Math.min(s.ts_end, range.to);
+  return [a, b, Math.max(0, b - a) / 60];
+}
+
+function renderStats(sessions) {
+  let used = 0, rest = 0, traffic = 0; const per = {};
+  for (const s of sessions) {
+    const [, , m] = clip(s);
+    if (s.kind === "rest") rest += m; else { used += m; per[s.state] = (per[s.state] || 0) + m; }
+    traffic += s.bytes || 0;
+  }
+  const top = Object.entries(per).sort((a, b) => b[1] - a[1])[0];
+  const span = range.mode === "3h" ? "ultime 3 ore" : range.mode === "24h" ? "ultime 24 ore" : dayStr(new Date(range.from * 1000));
+  $("stats").innerHTML = [
+    ["Uso stimato", mins(used), span],
+    ["Riposo", mins(rest), "schermo spento / sync"],
+    ["Traffico", bytes(traffic), "nel tunnel"],
+    ["App più usata", top ? title(top[0]) : "—", top ? mins(top[1]) : ""],
+  ].map(([l, v, s]) => `<div class="stat"><div class="l">${l}</div><div class="v">${esc(v)}</div><div class="l">${esc(s)}</div></div>`).join("");
+}
+
+function renderTimeline(sessions, windows, live) {
+  const span = range.to - range.from;
+  const pct = (ts) => ((ts - range.from) / span) * 100;
+  const tl = $("tl"); tl.innerHTML = "";
+  const seen = new Set();
+  for (const s of sessions) {
+    const [a, b] = clip(s); if (b <= a) continue;
+    const el = document.createElement("div");
+    el.className = "seg" + (s.kind === "rest" ? " rest" : "");
+    if (selected && selected.from === s.ts_start && selected.to === s.ts_end) el.classList.add("sel");
+    el.style.left = pct(a) + "%"; el.style.width = Math.max(pct(b) - pct(a), 0.15) + "%";
+    if (s.kind !== "rest") { el.style.background = color(s.state); seen.add(s.state); }
+    el.dataset.tip = `${hm(s.ts_start)} → ${hm(s.ts_end)} · ${s.windows} min<br><b>${esc(s.title)}</b><br>${bytes(s.bytes)} · ${s.new_flows} conn.` + (s.kind === "rest" ? "" : ` · fiducia ${Math.round(s.conf * 100)}%`);
+    el.onclick = () => select(s);
+    tl.appendChild(el);
+  }
+  // per-minute traffic strip (log scale)
+  const strip = $("strip"); strip.innerHTML = "";
+  const w = Math.max((60 / span) * 100, 0.06);
+  for (const x of windows) {
+    if (!x.bytes) continue;
+    const h = Math.min(1, Math.log2(1 + x.bytes / 1024) / 17);
+    const el = document.createElement("div");
+    el.className = "bar";
+    el.style.left = pct(x.ts) + "%"; el.style.width = w + "%"; el.style.height = Math.max(h * 100, 3) + "%";
+    el.style.background = x.kind === "rest" ? "var(--rest)" : color(x.state);
+    const d = x.detail || {};
+    const det = Object.entries(d).filter(([k]) => !k.startsWith("_")).map(([k, v]) => `${esc(title(k))} ${v}`).join(", ");
+    const why = d._bg ? `<br>risveglio in background: ${esc(title(d._bg))}`
+      : d._raw && x.kind === "rest" ? `<br>attività breve di ${esc(title(d._raw))} considerata background` : "";
+    el.dataset.tip = `${hm(x.ts)} · ${esc(x.kind === "rest" ? (x.state === "idle" ? "nessun traffico" : "background") : title(x.state))}<br>${bytes(x.bytes)} · ${x.new_flows} nuove conn.` + why + (det ? `<br><span style="opacity:.75">punteggi: ${det}</span>` : "");
+    strip.appendChild(el);
+  }
+  // ticks
+  const ticks = $("ticks"); ticks.innerHTML = "";
+  const step = span <= 4 * 3600 ? 1800 : span <= 12 * 3600 ? 3600 : 3 * 3600;
+  const first = Math.ceil(range.from / step) * step;
+  for (let t = first; t <= range.to; t += step) {
+    const d = new Date(t * 1000);
+    if (step >= 3600 && d.getMinutes() !== 0) continue;
+    ticks.insertAdjacentHTML("beforeend", `<span style="left:${pct(t)}%">${hm(t)}</span>`);
+  }
+  if (live) tl.insertAdjacentHTML("beforeend", `<div class="now" style="left:${pct(Date.now() / 1000)}%"></div>`);
+  $("legend").innerHTML = [...seen].map((lb) => `<span><span class="dot" style="background:${color(lb)}"></span>${esc(title(lb))}</span>`).join("")
+    + `<span><span class="dot" style="background:var(--rest)"></span>Riposo</span>`;
+}
+
+// learned model, per minute, merged into runs of the same state
+function renderML(rows, meta) {
+  $("mlWrap").classList.toggle("hidden", !rows.length);
+  if (!rows.length) return;
+  const span = range.to - range.from, pct = (ts) => ((ts - range.from) / span) * 100;
+  const runs = [];
+  for (const r of rows) {
+    const last = runs[runs.length - 1];
+    if (last && last.state === r.state && r.ts === last.to) { last.to += 60; last.conf += r.conf; last.n++; }
+    else runs.push({ state: r.state, from: r.ts, to: r.ts + 60, conf: r.conf, n: 1, top: r.top });
+  }
+  $("mlTl").innerHTML = runs.map((r) => {
+    const a = Math.max(r.from, range.from), b = Math.min(r.to, range.to);
+    const isRest = r.state === "rest";
+    const alt = Object.entries(r.top || {}).filter(([k]) => k !== r.state).map(([k, v]) => `${esc(title(k))} ${Math.round(v * 100)}%`).join(", ");
+    return `<div class="seg${isRest ? " rest" : ""}" style="left:${pct(a)}%;width:${Math.max(pct(b) - pct(a), 0.15)}%;${isRest ? "" : `background:${color(r.state)}`}"
+      data-tip="${hm(r.from)} → ${hm(r.to)} · ${mins(r.n)}<br><b>${esc(isRest ? "Riposo" : title(r.state))}</b> · probabilità media ${Math.round(r.conf / r.n * 100)}%${alt ? `<br><span style='opacity:.75'>alternative: ${alt}</span>` : ""}"></div>`;
+  }).join("");
+  $("mlInfo").textContent = meta && meta.trained_at
+    ? `· addestrato il ${new Date(meta.trained_at * 1000).toLocaleDateString("it-IT", { day: "numeric", month: "short" })} su ${meta.minutes.toLocaleString("it-IT")} minuti`
+    : "";
+}
+
+function renderTruth(ivs) {
+  $("truthWrap").classList.toggle("hidden", !ivs.length);
+  const span = range.to - range.from, pct = (ts) => ((ts - range.from) / span) * 100;
+  $("truthTl").innerHTML = ivs.map((t) => {
+    const a = Math.max(t.from, range.from), b = Math.min(t.to, range.to);
+    return `<div class="seg" style="left:${pct(a)}%;width:${Math.max(pct(b) - pct(a), 0.15)}%;background:${color(t.app)}"
+      data-tip="${hm(t.from)} → ${hm(t.to)}<br><b>${esc(title(t.app))}</b> aperta (Comandi Rapidi)"></div>`;
+  }).join("");
+}
+
+function renderEval(ev) {
+  const apps = Object.entries((ev && ev.apps) || {}).sort((a, b) => b[1].truth_min - a[1].truth_min);
+  $("evalCard").classList.toggle("hidden", !apps.length);
+  if (!apps.length) return;
+  const meter = (v, c) => `<div class="meter"><div style="width:${Math.round(v * 100)}%;background:${c}"></div></div>`;
+  $("evalBody").innerHTML = `<p class="muted" style="margin:0 0 8px">Confronto minuto per minuto tra stima e app realmente aperte
+    (tolleranza ±1 min) · <b style="color:var(--text)">macro-F1 ${ev.macro_f1.toFixed(2)}</b> su ${ev.windows} min osservati</p>
+    <div class="evalrow muted"><div></div><div>precisione</div><div>recall</div><div style="text-align:right">min reali</div></div>`
+    + apps.map(([a, r]) => `<div class="evalrow"><div>${esc(title(a))}</div>
+      <div data-tip="${r.tp} min giusti, ${r.fp} min stimati per errore">${meter(r.precision, color(a))}</div>
+      <div data-tip="${r.tp} min trovati, ${r.fn} min mancati">${meter(r.recall, color(a))}</div>
+      <div style="text-align:right" class="muted">${r.truth_min}</div></div>`).join("")
+    + renderMLEval(ev.ml);
+}
+
+// rules vs model on the same minutes, only those the model was not trained on
+function renderMLEval(ml) {
+  if (!ml || !ml.windows) return `<p class="muted" style="margin:12px 0 0">Modello ML: nessun minuto di verità successivo
+    all'addestramento in questo intervallo, quindi niente confronto onesto (sui minuti già visti vincerebbe "barando").</p>`;
+  const apps = Object.entries(ml.apps).sort((a, b) => b[1].truth_min - a[1].truth_min);
+  const f1 = (r) => r ? r.f1.toFixed(2) : "—";
+  return `<p class="muted" style="margin:14px 0 6px">Regole contro modello ML sugli stessi <b style="color:var(--text)">${ml.windows} min</b>
+    mai visti dal modello (dalle ${hm(ml.from)}): macro-F1 regole <b style="color:var(--text)">${ml.rules.macro_f1.toFixed(2)}</b>
+    · ML <b style="color:var(--text)">${ml.macro_f1.toFixed(2)}</b></p>
+    <div class="evalrow muted"><div></div><div>F1 regole</div><div>F1 ML</div><div style="text-align:right">min reali</div></div>`
+    + apps.map(([a, r]) => `<div class="evalrow"><div>${esc(title(a))}</div>
+      <div>${(ml.rules.apps[a] ? `<div class="meter"><div style="width:${Math.round(ml.rules.apps[a].f1 * 100)}%;background:${color(a)};opacity:.55"></div></div>` : "")}</div>
+      <div data-tip="F1 regole ${f1(ml.rules.apps[a])} · ML ${f1(r)}"><div class="meter"><div style="width:${Math.round(r.f1 * 100)}%;background:${color(a)}"></div></div></div>
+      <div style="text-align:right" class="muted">${r.truth_min}</div></div>`).join("");
+}
+
+function renderLog(sessions) {
+  const rows = sessions.slice().reverse();
+  $("log").innerHTML = rows.length ? rows.map((s, i) => {
+    const isSel = selected && selected.from === s.ts_start && selected.to === s.ts_end;
+    const what = s.kind === "rest" ? esc(s.title) : `Stimata attività su <b>${esc(s.title)}</b>`;
+    return `<div class="ses ${s.kind === "rest" ? "rest" : ""} ${isSel ? "sel" : ""}" data-i="${sessions.length - 1 - i}">
+      <div class="c" style="background:${s.kind === "rest" ? "var(--rest)" : color(s.state)}"></div>
+      <div><div class="t">${hm(s.ts_start)} → ${hm(s.ts_end)} · ${mins(s.windows)}</div><div class="a">${what}</div></div>
+      <div class="m">${bytes(s.bytes)}<br>${s.kind === "rest" ? "" : `${Math.round(s.conf * 100)}%<span class="conf" style="width:${Math.round(s.conf * 30)}px"></span>`}</div>
+    </div>`;
+  }).join("") : `<div class="empty">Nessuna attività in questo intervallo</div>`;
+  $("log").querySelectorAll(".ses").forEach((el) => el.onclick = () => select(sessions[+el.dataset.i]));
+}
+
+function renderApps(sessions) {
+  const per = {};
+  for (const s of sessions) { if (s.kind === "rest") continue; per[s.state] = (per[s.state] || 0) + clip(s)[2]; }
+  const rows = Object.entries(per).sort((a, b) => b[1] - a[1]);
+  const max = rows.length ? rows[0][1] : 1;
+  $("apps").innerHTML = rows.length ? rows.map(([lb, m]) =>
+    `<div class="app"><div class="n">${esc(title(lb))}</div><div class="b" style="width:${Math.max(3, (m / max) * 100)}%;background:${color(lb)}"></div><div class="x">${mins(m)}</div></div>`
+  ).join("") : `<div class="empty">—</div>`;
+}
+
+function select(s) {
+  selected = (selected && selected.from === s.ts_start && selected.to === s.ts_end) ? null
+    : { from: s.ts_start, to: s.ts_end, title: s.title, kind: s.kind };
+  loadTimeline();
+}
+
+async function loadDetail() {
+  const from = selected ? selected.from : range.from, to = selected ? selected.to : range.to;
+  $("detailTitle").textContent = selected
+    ? `${hm(from)} → ${hm(to)} · ${selected.kind === "rest" ? selected.title : "Stimata attività su " + selected.title}`
+    : "Host più contattati nell'intervallo";
+  $("detailSub").textContent = selected ? "Host contattati in questa sessione (clicca di nuovo la sessione per deselezionarla)"
+    : "Clicca una sessione nella timeline o nel log per vedere cosa ha generato il traffico";
+  const hosts = await api(`/api/hosts?from=${from}&to=${to}&limit=${selected ? 40 : 25}`);
+  $("hosts").innerHTML = `<tr><th>host</th><th>etichetta</th><th>AS</th><th>porte</th><th class="num">conn.</th><th class="num">↓</th><th class="num">↑</th></tr>`
+    + (hosts.length ? hosts.map((h) => `<tr>
+      <td class="host">${esc(h.host)}${h.host_src && h.host_src !== "sni" ? ` <span class="muted">(${esc(h.host_src)})</span>` : ""}</td>
+      <td>${pill(h.label)}</td>
+      <td class="muted">${h.asn ? `AS${h.asn} ${esc((h.as_name || "").slice(0, 24))}` : ""}</td>
+      <td class="mono muted">${esc(h.ports)}</td>
+      <td class="num">${h.conns}</td><td class="num">${bytes(h.down)}</td><td class="num">${bytes(h.up)}</td></tr>`).join("")
+      : `<tr><td colspan="7" class="empty">Nessun traffico</td></tr>`);
+}
+
+async function loadLive() {
+  const flows = await api("/api/flows?limit=200");
+  $("flows").innerHTML = `<tr><th>ora</th><th>destinazione</th><th>host</th><th>etichetta</th><th>AS</th><th class="num">↓</th><th class="num">↑</th></tr>`
+    + flows.map((f) => `<tr>
+      <td class="mono">${hms(f.ts_start)}${f.ts_end ? "" : ' <span title="aperta" style="color:#2fb344">●</span>'}</td>
+      <td class="mono">${esc(f.proto)}:${esc(f.dst)}:${f.dport}</td>
+      <td class="host">${esc(f.host || "")}${f.host_src && f.host_src !== "sni" ? ` <span class="muted">(${esc(f.host_src)})</span>` : ""}</td>
+      <td>${f.label !== undefined && f.label !== null ? pill(f.label) : (f.kind === undefined || f.kind === null ? '<span class="muted">…</span>' : pill(null))}</td>
+      <td class="muted">${f.asn ? `AS${f.asn} ${esc((f.as_name || "").slice(0, 22))}` : ""}</td>
+      <td class="num">${bytes(f.down)}</td><td class="num">${bytes(f.up)}</td></tr>`).join("");
+}
+
+function refresh() {
+  clearInterval(timer);
+  if (tab === "live") { loadLive(); timer = setInterval(loadLive, 10000); return; }
+  loadTimeline().then(() => {
+    if (!$("liveDot").classList.contains("off")) timer = setInterval(loadTimeline, 30000);
+  });
+}
+
+// tooltips
+document.addEventListener("mousemove", (e) => {
+  const t = e.target.closest("[data-tip]"), tip = $("tip");
+  if (!t) { tip.style.display = "none"; return; }
+  tip.innerHTML = t.dataset.tip; tip.style.display = "block";
+  const x = Math.min(e.clientX + 12, innerWidth - tip.offsetWidth - 8);
+  tip.style.left = x + "px"; tip.style.top = (e.clientY + 14) + "px";
+});
+
+document.querySelectorAll("[data-range]").forEach((b) => b.onclick = () => {
+  range.mode = b.dataset.range; selected = null; setRangeButtons(); refresh();
+});
+$("day").onchange = () => { range.mode = "day"; selected = null; setRangeButtons(); refresh(); };
+const shiftDay = (n) => {
+  const d = new Date((range.mode === "today" || range.mode === "day" ? range.from : Date.now() / 1000) * 1000 + n * 86400000 + 3600000);
+  $("day").valueAsDate = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  range.mode = new Date($("day").value + "T00:00:00").getTime() === today.getTime() ? "today" : "day";
+  selected = null; setRangeButtons(); refresh();
+};
+$("prevDay").onclick = () => shiftDay(-1);
+$("nextDay").onclick = () => shiftDay(1);
+document.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => {
+  tab = b.dataset.tab;
+  document.querySelectorAll("[data-tab]").forEach((x) => x.classList.toggle("on", x === b));
+  $("timelineView").classList.toggle("hidden", tab !== "timeline");
+  $("liveView").classList.toggle("hidden", tab !== "live");
+  refresh();
+});
+
+api("/api/labels").then((l) => { LABELS = l; refresh(); });
+</script>
+</body>
+</html>

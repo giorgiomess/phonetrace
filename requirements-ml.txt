@@ -1,0 +1,3 @@
+# Only for ml.py (Phase 5). The collector, analyzer, CLI and web UI use the standard library.
+numpy>=2.0
+scikit-learn>=1.5

@@ -1,0 +1,433 @@
+# phonetrace signatures.
+#
+# [labels.<name>]  kind = app | shared | system | ads, plus a display title.
+# [[rule]]         label + any of:
+#   domains = suffix match on the flow's hostname (SNI or DNS); longest wins
+#   asns    = destination AS numbers
+#   ports   = "tcp/5223", "udp/3478-3497"; with asns the rule needs both,
+#             alone it is a port-only rule
+#   cidrs   = destination networks
+# Specificity: domain > cidr > asn+port > port > asn (see labels.py).
+
+# --- labels ------------------------------------------------------------------
+
+[labels.instagram]
+kind = "app"
+title = "Instagram"
+[labels.facebook]
+kind = "app"
+title = "Facebook"
+[labels.whatsapp]
+kind = "app"
+title = "WhatsApp"
+[labels.messenger]
+kind = "app"
+title = "Messenger"
+[labels.threads]
+kind = "app"
+title = "Threads"
+[labels.meta]
+kind = "shared"
+title = "Meta (shared)"
+
+[labels.telegram]
+kind = "app"
+title = "Telegram"
+[labels.youtube]
+kind = "app"
+title = "YouTube"
+[labels.gmail]
+kind = "app"
+title = "Gmail"
+[labels.google-maps]
+kind = "app"
+title = "Google Maps"
+[labels.google]
+kind = "shared"
+title = "Google (shared)"
+[labels.spotify]
+kind = "app"
+title = "Spotify"
+[labels.netflix]
+kind = "app"
+title = "Netflix"
+[labels.tiktok]
+kind = "app"
+title = "TikTok"
+[labels.reddit]
+kind = "app"
+title = "Reddit"
+[labels.x]
+kind = "app"
+title = "X / Twitter"
+[labels.linkedin]
+kind = "app"
+title = "LinkedIn"
+[labels.amazon]
+kind = "app"
+title = "Amazon"
+[labels.primevideo]
+kind = "app"
+title = "Prime Video"
+[labels.twitch]
+kind = "app"
+title = "Twitch"
+[labels.discord]
+kind = "app"
+title = "Discord"
+[labels.chatgpt]
+kind = "app"
+title = "ChatGPT"
+[labels.claude]
+kind = "app"
+title = "Claude"
+[labels.outlook]
+kind = "app"
+title = "Outlook / Microsoft 365"
+[labels.teams]
+kind = "app"
+title = "Microsoft Teams"
+[labels.zoom]
+kind = "app"
+title = "Zoom"
+[labels.signal]
+kind = "app"
+title = "Signal"
+[labels.lime]
+kind = "app"
+title = "Lime"
+[labels.imo]
+kind = "app"
+title = "IMO"
+[labels.microsoft]
+kind = "shared"
+title = "Microsoft (shared)"
+
+[labels.appstore]
+kind = "app"
+title = "App Store"
+[labels.apple-music]
+kind = "app"
+title = "Apple Music"
+[labels.apple-tv]
+kind = "app"
+title = "Apple TV"
+[labels.apple-search]
+kind = "app"
+title = "Safari / Spotlight suggestions"
+[labels.apple-maps]
+kind = "app"
+title = "Apple Maps"
+[labels.imessage-facetime]
+kind = "system"
+title = "iMessage / FaceTime signalling"
+[labels.icloud]
+kind = "system"
+title = "iCloud sync"
+[labels.apple-push]
+kind = "system"
+title = "Apple Push (APNs)"
+[labels.private-relay]
+kind = "system"
+title = "iCloud Private Relay"
+[labels.apple-location]
+kind = "system"
+title = "Location services"
+[labels.apple-system]
+kind = "system"
+title = "iOS system (certs, config, updates)"
+[labels.app-updates]
+kind = "system"
+title = "Aggiornamenti app / iOS (download)"
+[labels.siri]
+kind = "system"
+title = "Siri"
+[labels.calendar-sync]
+kind = "system"
+title = "Calendar / contacts sync"
+[labels.mail-sync]
+kind = "system"
+title = "Mail sync (IMAP/SMTP)"
+[labels.time-sync]
+kind = "system"
+title = "NTP"
+
+[labels.voip-media]
+kind = "app"
+title = "Voice/video call media"
+
+[labels.telemetry]
+kind = "ads"
+title = "Analytics / ads / telemetry"
+
+[labels.cdn]
+kind = "shared"
+title = "Generic CDN"
+
+[labels.lan]
+kind = "system"
+title = "Rete di casa (server, UI phonetrace)"
+
+# --- home network ----------------------------------------------------------------
+
+[[rule]]
+label = "lan"
+cidrs = ["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"]
+
+# --- Meta --------------------------------------------------------------------
+
+[[rule]]
+label = "instagram"
+domains = ["instagram.com", "cdninstagram.com", "ig.me"]
+[[rule]]
+label = "threads"
+domains = ["threads.net", "threads.com"]
+[[rule]]
+label = "whatsapp"
+domains = ["whatsapp.net", "whatsapp.com", "wa.me"]
+[[rule]]
+label = "messenger"
+domains = ["messenger.com", "m.me"]
+# facebook.com / fbcdn.net are also used heavily by Instagram and WhatsApp
+# (graph.facebook.com, edge-mqtt, scontent fbcdn): keep them shared.
+[[rule]]
+label = "meta"
+domains = ["facebook.com", "facebook.net", "fbcdn.net", "fbsbx.com", "fb.com", "meta.com"]
+[[rule]]
+label = "whatsapp"
+asns = [32934]
+ports = ["tcp/5222", "udp/3478-3497"]
+[[rule]]
+label = "meta"
+asns = [32934, 63293]
+
+# --- Telegram ----------------------------------------------------------------
+# MTProto has no SNI and no DNS (hardcoded DC IPs): the ASN is the signal.
+
+[[rule]]
+label = "telegram"
+domains = ["telegram.org", "telegram.me", "t.me", "cdn-telegram.org", "telesco.pe", "tdesktop.com"]
+[[rule]]
+label = "telegram"
+asns = [62041, 62014, 59930, 44907, 211157]
+
+# --- Google ------------------------------------------------------------------
+
+[[rule]]
+label = "youtube"
+domains = ["youtube.com", "googlevideo.com", "ytimg.com", "youtube-nocookie.com", "youtu.be",
+           "youtubei.googleapis.com", "yt3.ggpht.com", "yt4.ggpht.com"]
+[[rule]]
+label = "gmail"
+domains = ["mail.google.com", "gmail.com", "inbox.google.com", "gmail.googleapis.com"]
+[[rule]]
+label = "google-maps"
+domains = ["maps.google.com", "maps.googleapis.com", "maps.gstatic.com", "mobilemaps-pa.googleapis.com",
+           "mobilemaps-pa-gz.googleapis.com", "mobilemaps.googleapis.com", "maps.app.goo.gl",
+           "khms.google.com", "khms0.google.com", "khms1.google.com", "streetviewpixels-pa.googleapis.com",
+           "geo0.ggpht.com", "geo1.ggpht.com", "geo2.ggpht.com", "geo3.ggpht.com"]
+[[rule]]
+label = "calendar-sync"
+domains = ["calendar.google.com", "apidata.googleusercontent.com", "contacts.google.com"]
+[[rule]]
+label = "google"
+domains = ["google.com", "google.it", "gstatic.com", "googleapis.com", "googleusercontent.com", "ggpht.com",
+           "gvt1.com", "gvt2.com", "withgoogle.com"]
+[[rule]]
+label = "google"
+asns = [15169, 396982, 19527]
+[[rule]]
+label = "youtube"
+asns = [36040]
+
+# --- Streaming / social / misc apps --------------------------------------------
+
+[[rule]]
+label = "spotify"
+domains = ["spotify.com", "scdn.co", "spotifycdn.com", "spotifycdn.net", "tospotify.com", "spotify.link",
+           "audio-ak-spotify-com.akamaized.net", "audio4-ak-spotify-com.akamaized.net", "heads-ak-spotify-com.akamaized.net",
+           "spotify.map.fastly.net", "pscdn.co"]
+[[rule]]
+label = "spotify"
+asns = [8403]
+[[rule]]
+label = "netflix"
+domains = ["netflix.com", "nflxvideo.net", "nflximg.net", "nflximg.com", "nflxext.com", "nflxso.net"]
+[[rule]]
+label = "netflix"
+asns = [2906, 40027]
+[[rule]]
+label = "tiktok"
+domains = ["tiktok.com", "tiktokv.com", "tiktokcdn.com", "tiktokcdn-eu.com", "tiktokv.eu", "byteoversea.com",
+           "ibytedtos.com", "ibyteimg.com", "muscdn.com", "musical.ly"]
+[[rule]]
+label = "reddit"
+domains = ["reddit.com", "redd.it", "redditmedia.com", "redditstatic.com", "reddituploads.com",
+           "reddit.map.fastly.net", "redditspace.com"]
+[[rule]]
+label = "x"
+domains = ["twitter.com", "x.com", "twimg.com", "t.co"]
+[[rule]]
+label = "linkedin"
+domains = ["linkedin.com", "licdn.com", "lnkd.in", "linkedin.cn"]
+[[rule]]
+label = "amazon"
+domains = ["amazon.it", "amazon.com", "media-amazon.com", "ssl-images-amazon.com", "amazon-adsystem.com"]
+[[rule]]
+label = "primevideo"
+domains = ["primevideo.com", "aiv-cdn.net", "aiv-delivery.net", "pv-cdn.net"]
+[[rule]]
+label = "twitch"
+domains = ["twitch.tv", "ttvnw.net", "jtvnw.net", "twitchcdn.net"]
+[[rule]]
+label = "discord"
+domains = ["discord.com", "discord.gg", "discordapp.com", "discordapp.net", "discord.media"]
+[[rule]]
+label = "chatgpt"
+domains = ["openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com"]
+[[rule]]
+label = "claude"
+domains = ["claude.ai", "anthropic.com", "claudeusercontent.com"]
+[[rule]]
+label = "outlook"
+domains = ["outlook.office365.com", "outlook.office.com", "outlook.com", "office.com", "office365.com",
+           "microsoft365.com"]
+[[rule]]
+label = "teams"
+domains = ["teams.microsoft.com", "teams.live.com", "teams.cloud.microsoft", "skype.com",
+           "trouter.teams.microsoft.com", "teams.events.data.microsoft.com", "statics.teams.cdn.office.net",
+           "teams.cdn.office.net"]
+# login / auth / static CDN shared by Outlook, Teams and the other Office apps:
+# resolved to the Microsoft app active in the surrounding minutes (analyze.py)
+[[rule]]
+label = "microsoft"
+domains = ["microsoftonline.com", "msftauth.net", "msauth.net", "office.net", "msidentity.com",
+           "microsoft.com", "cloud.microsoft", "events.data.microsoft.com"]
+# IMO messenger / video calls. Call media is UDP on high ports straight to IMO's
+# own networks (AS212879, AS36131 registered as "IMO"), control/lbs on NETSTAR SG.
+# ousaqb.tech / tmdak.top: obfuscated IMO hosts, only ever seen on that same infra.
+# (Shortcuts can't teach this one: iOS fires "Is Closed" as soon as the CallKit
+# call screen comes up, so `learn` never sees the call minutes. Seen 31/10.)
+[[rule]]
+label = "imo"
+domains = ["imo.im", "imoim.app", "imoim.net", "imolive2.com", "letsmessagenow.com",
+           "ousaqb.tech", "tmdak.top"]
+asns = [212879, 36131, 10122]
+# Lime e-scooters / bikes (more hosts will come from `pt.py learn`)
+[[rule]]
+label = "lime"
+domains = ["lime.bike", "li.me", "limebike.com"]
+[[rule]]
+label = "zoom"
+domains = ["zoom.us", "zoom.com"]
+[[rule]]
+label = "signal"
+domains = ["signal.org", "whispersystems.org", "signal.group"]
+
+# --- Apple -------------------------------------------------------------------
+
+[[rule]]
+label = "appstore"
+# only the store front itself: other *.itunes.apple.com hosts and mzstatic icons are
+# fetched in background too (updates, StoreKit, FairPlay)
+domains = ["apps.apple.com"]
+[[rule]]
+label = "apple-system"
+domains = ["itunes.apple.com", "mzstatic.com"]
+[[rule]]
+label = "apple-music"
+domains = ["music.apple.com", "aod.itunes.apple.com", "aod-ssl.itunes.apple.com", "audio-ssl.itunes.apple.com",
+           "itsliveradio.apple.com", "amp-api.music.apple.com", "play.itunes.apple.com"]
+[[rule]]
+label = "apple-tv"
+domains = ["tv.apple.com", "hls.itunes.apple.com", "play-edge.itunes.apple.com"]
+[[rule]]
+label = "apple-search"
+domains = ["smoot.apple.com", "api-glb-smoot.apple.com"]
+# Siri also runs in background with the phone locked (seen 31/10 16:28)
+[[rule]]
+label = "siri"
+domains = ["guzzoni.apple.com", "siri.apple.com"]
+# App / iOS update downloads: iOS runs them locked + charging + Wi-Fi (31/10 16:44, 488 MB).
+# analyze.py treats app activity around them as background (maintenance window).
+[[rule]]
+label = "app-updates"
+domains = ["iosapps.itunes.apple.com", "osxapps.itunes.apple.com", "appldnld.apple.com",
+           "updates.cdn-apple.com", "updates-http.cdn-apple.com"]
+[[rule]]
+label = "apple-maps"
+# the gsp*/gspe*-ssl.ls.apple.com hosts are also hit by iOS on unlock (widgets, location
+# suggestions: seen 31/10 16:24 with nothing open), so they live under apple-location
+domains = ["maps.apple.com", "cdn.apple-mapkit.com"]
+[[rule]]
+label = "apple-location"
+# gsp10-ssl.apple.com is MapKit, used by any app showing a map (e.g. a WhatsApp
+# location preview), so it is not a sign that Apple Maps is open
+domains = ["ls.apple.com", "gs-loc.apple.com", "iphone-ld.apple.com", "gsp10-ssl.apple.com"]
+[[rule]]
+label = "imessage-facetime"
+domains = ["ess.apple.com", "facetime.apple.com", "identity.ess.apple.com", "query.ess.apple.com"]
+[[rule]]
+label = "apple-push"
+domains = ["push.apple.com", "courier.push.apple.com"]
+[[rule]]
+label = "apple-push"
+asns = [714, 6185]
+ports = ["tcp/5223"]
+[[rule]]
+label = "private-relay"
+domains = ["mask.icloud.com", "mask-h2.icloud.com", "mask-api.icloud.com"]
+[[rule]]
+label = "icloud"
+domains = ["icloud.com", "icloud-content.com", "apple-cloudkit.com", "cdn-apple.com", "apple-livephotoskit.com"]
+[[rule]]
+label = "apple-system"
+domains = ["apple.com", "apple-dns.net", "aaplimg.com", "apple.news", "idms-apple.com.akadns.net",
+           "itunes.apple.com.edgesuite.net"]
+# App Store config bag and StoreKit checks are polled by iOS and by any app
+# with in-app purchases: not a sign that the App Store is open. amp-api-edge is
+# hit on unlock / app launch (seen at 13:39:40 together with Telegram opening).
+[[rule]]
+label = "apple-system"
+domains = ["bag.itunes.apple.com", "mzstorekit.itunes.apple.com", "inappcheck.itunes.apple.com",
+           "sandbox.itunes.apple.com", "amp-account.itunes.apple.com", "client-api.itunes.apple.com",
+           "amp-api-edge.apps.apple.com", "itunes-apple.com.akadns.net",
+           # FairPlay DRM init and store/TV metadata, seen in background while Instagram was open
+           "fpinit.itunes.apple.com", "ts.itunes.apple.com", "uts-api.itunes.apple.com",
+           "entitlements.itunes.apple.com"]
+[[rule]]
+label = "apple-system"
+asns = [714, 6185]
+
+# --- protocols (port-only) ---------------------------------------------------
+
+[[rule]]
+label = "voip-media"
+ports = ["udp/3478-3497", "udp/16384-16403", "udp/19302-19309"]
+[[rule]]
+label = "mail-sync"
+ports = ["tcp/993", "tcp/143", "tcp/587", "tcp/465", "tcp/995"]
+[[rule]]
+label = "time-sync"
+ports = ["udp/123"]
+[[rule]]
+label = "apple-push"
+ports = ["tcp/5223"]
+
+# --- analytics / ads ---------------------------------------------------------
+
+[[rule]]
+label = "telemetry"
+domains = ["doubleclick.net", "googlesyndication.com", "google-analytics.com", "googleadservices.com",
+           "app-measurement.com", "firebaselogging-pa.googleapis.com", "crashlytics.com", "branch.io", "app.link",
+           "adjust.com", "appsflyer.com", "appsflyersdk.com", "sentry.io", "datadoghq.com", "amplitude.com",
+           "mixpanel.com", "segment.io", "braze.com", "onesignal.com",
+           "applovin.com", "unity3d.com", "unityads.unity3d.com", "ipify.org",
+           "ipinfo.io", "metric.gstatic.com", "app-analytics-services-att.com",
+           "singular.net", "px-cloud.net", "protechts.net", "perimeterx.net", "dfp.microsoft.com"]
+
+# --- generic CDNs (last resort, by ASN) ---------------------------------------
+
+[[rule]]
+label = "cdn"
+asns = [13335, 20940, 16625, 54113, 16509, 14618, 8075, 22822, 15133, 32787]

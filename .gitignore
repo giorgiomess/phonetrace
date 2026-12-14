@@ -1,0 +1,8 @@
+# personal traffic, ground truth, trained models: never committed
+data/
+# local environments and caches
+.venv/
+__pycache__/
+*.pyc
+# local backups
+*.bak*

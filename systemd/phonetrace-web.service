@@ -1,0 +1,16 @@
+[Unit]
+Description=phonetrace web UI (timeline on :8790)
+After=network-online.target phonetrace-collector.service
+Wants=network-online.target
+
+[Service]
+Environment=PT_WEB_BIND=0.0.0.0 PT_WEB_PORT=8790
+ExecStart=/usr/bin/python3 -u /opt/phonetrace/web.py
+User=phonetrace
+Group=phonetrace
+NoNewPrivileges=true
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

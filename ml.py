@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
-"""Phase 5: a learned per-minute classifier, trained on the Shortcuts ground truth.
+"""Phase 5: the learned per-minute classifier (the main estimate), trained on the Shortcuts ground truth.
 
   .venv/bin/python ml.py build            per-minute features + truth -> data/features.npz
   .venv/bin/python ml.py train [--split YYYY-MM-DD] [--no-rules]
                                           train on minutes before the split, test after it,
                                           against the rule system on the same minutes
-  .venv/bin/python ml.py fit              train on all the truth -> data/model.pkl, data/ml.json
-  .venv/bin/python ml.py live             shadow mode (phonetrace-ml.service): classify the last
-                                          hours every minute -> table ml_windows; retrain weekly
+  .venv/bin/python ml.py fit              train on the last TRAIN_DAYS of truth -> data/model.pkl, data/ml.json
+  .venv/bin/python ml.py live             phonetrace-ml.service: classify the last hours every
+                                          minute -> table ml_windows; retrain weekly
+  .venv/bin/python ml.py replay [--since YYYY-MM-DD]
+                                          rebuild ml_windows history as the weekly retrains would
+                                          have seen it: each week classified by a model trained
+                                          only on the weeks before it
+
+Every minute in ml_windows records the cut-off of the model that classified it
+(model_until): minutes before it were part of that model's training data, so only
+minutes at or after it count when the model is evaluated.
 
 Features come from the same raw windows as analyze.py (new connections, bytes and
 flow sizes per signature label), plus context: what each label did in the minutes
@@ -127,12 +135,13 @@ def range_features(db, sigs, lbls, states, start, end):
     return np.array(ts_list[keep]), X[keep], names
 
 
-def build_dataset(db, verbose=False):
-    """Every minute with known truth -> (ts, X, y, names)."""
+def build_dataset(db, verbose=False, start=None, end=None, rules=True):
+    """Every minute with known truth in [start, end) -> (ts, X, y, names).
+    rules=False leaves the rule-state columns out day by day (less memory)."""
     sigs = labels.Signatures()
     lbls = label_list(sigs)
-    states = sorted({r[0] for r in db.execute("SELECT DISTINCT state FROM windows")})
-    tr = truth.truth_over(db)
+    states = sorted({r[0] for r in db.execute("SELECT DISTINCT state FROM windows")}) if rules else []
+    tr = truth.truth_over(db, start, end)
     first = time.mktime(time.strptime(time.strftime("%Y-%m-%d", time.localtime(min(tr))), "%Y-%m-%d"))
     last = max(tr)
     ts_all, X_all, y_all, names = [], [], [], None
@@ -215,22 +224,26 @@ META = os.path.join(HERE, "data", "ml.json")    # read by web.py (which has no s
 LIVE_EVERY = 60             # seconds between live passes
 LIVE_SPAN = 3 * 3600        # re-predict this far back each pass: byte counters and future context arrive late
 BACKFILL = 7 * DAY          # predicted once when the service starts
-RETRAIN_AGE = 7 * DAY       # retrain on all the truth gathered so far…
+RETRAIN_AGE = 7 * DAY       # retrain on the latest truth…
 RETRAIN_HOUR = 4            # …at this local hour, when the phone is asleep
+TRAIN_DAYS = 42             # rolling training window: bounded memory (~50k minutes), and the
+                            # model follows iOS and app updates instead of remembering old habits
 
 
 def fit_all(db):
-    """Train on every labelled minute (rule features left out) -> data/model.pkl + data/ml.json."""
+    """Train on the labelled minutes of the last TRAIN_DAYS (rule features left out)
+    -> data/model.pkl + data/ml.json."""
     import pickle
     t0 = time.time()
-    ts, X, y, names = build_dataset(db)
-    X, names = without_rules(X, names)
+    ts, X, y, names = build_dataset(db, start=time.time() - TRAIN_DAYS * DAY, rules=False)
     model = fit_model(X, y)
+    until = int(ts.max()) + WINDOW
     with open(MODEL + ".tmp", "wb") as fh:
-        pickle.dump({"model": model, "names": names}, fh)
+        pickle.dump({"model": model, "names": names, "until": until}, fh)
     os.replace(MODEL + ".tmp", MODEL)
-    meta = {"trained_at": time.time(), "trained_until": float(ts.max()) + WINDOW, "minutes": int(len(ts)),
-            "classes": sorted(model.classes_.tolist()), "iterations": int(model.n_iter_), "seconds": round(time.time() - t0)}
+    meta = {"trained_at": time.time(), "trained_from": float(ts.min()), "trained_until": float(until),
+            "minutes": int(len(ts)), "classes": sorted(model.classes_.tolist()), "iterations": int(model.n_iter_),
+            "seconds": round(time.time() - t0)}
     with open(META, "w") as fh:
         json.dump(meta, fh, indent=2)
     return model, names, meta
@@ -240,11 +253,13 @@ def load_model():
     import pickle
     with open(MODEL, "rb") as fh:
         m = pickle.load(fh)
-    return m["model"], m["names"]
+    return m["model"], m["names"], m.get("until", int(os.path.getmtime(MODEL)))
 
 
-def predict_range(db, model, names, start, end):
+def predict_range(db, model, names, start, end, model_until):
     """Classify every minute in [start, end) and store it in ml_windows."""
+    if end - start < WINDOW:
+        return 0
     sigs = labels.Signatures()
     ts, X, all_names = range_features(db, sigs, label_list(sigs), [], start, end)
     col = {n: i for i, n in enumerate(all_names)}
@@ -255,10 +270,11 @@ def predict_range(db, model, names, start, end):
     for w, p in zip(ts.tolist(), proba):
         top = np.argsort(p)[::-1][:3]
         rows.append((w, str(classes[top[0]]), float(p[top[0]]),
-                     json.dumps({str(classes[k]): round(float(p[k]), 3) for k in top if p[k] >= 0.05})))
+                     json.dumps({str(classes[k]): round(float(p[k]), 3) for k in top if p[k] >= 0.05}), int(model_until)))
     wdb = sqlite3.connect(DB, timeout=30)
     try:
-        wdb.executemany("INSERT OR REPLACE INTO ml_windows (ts, state, conf, top) VALUES (?,?,?,?)", rows)
+        wdb.executemany("INSERT OR REPLACE INTO ml_windows (ts, state, conf, top, model_until) VALUES (?,?,?,?,?)",
+                        rows)
         wdb.commit()
     finally:
         wdb.close()
@@ -269,7 +285,9 @@ def ensure_table():
     db = sqlite3.connect(DB, timeout=30)
     try:
         db.execute("CREATE TABLE IF NOT EXISTS ml_windows (ts INTEGER PRIMARY KEY, state TEXT NOT NULL, "
-                   "conf REAL, top TEXT)")
+                   "conf REAL, top TEXT, model_until INTEGER)")
+        if "model_until" not in {r[1] for r in db.execute("PRAGMA table_info(ml_windows)")}:
+            db.execute("ALTER TABLE ml_windows ADD COLUMN model_until INTEGER")
         db.commit()
     finally:
         db.close()
@@ -282,15 +300,22 @@ def cmd_fit(args):
 
 
 def cmd_live(args):
+    """Each minute is classified once by the model in service at the time (re-done for
+    LIVE_SPAN while its data is still arriving), never again by a later model that
+    was trained on it."""
     ensure_table()
     if not os.path.exists(MODEL):
-        print("no model yet: training on all the truth so far", flush=True)
+        print("no model yet: training on the truth so far", flush=True)
         fit_all(connect())
-    model, names = load_model()
+    model, names, until = load_model()
     loaded = os.path.getmtime(MODEL)
     now = time.time()
-    n = predict_range(connect(), model, names, now - BACKFILL, now)
-    print(f"backfilled {n} minutes", flush=True)
+    last = connect().execute("SELECT max(ts) FROM ml_windows").fetchone()[0]
+    # only what is missing or still settling, never minutes this model was trained on
+    # (unless they were never classified at all)
+    start = max(now - BACKFILL, min(max(last - LIVE_SPAN, until), last + 60)) if last else now - BACKFILL
+    n = predict_range(connect(), model, names, start, now, until)
+    print(f"caught up {n} minutes", flush=True)
     while True:
         time.sleep(LIVE_EVERY)
         try:
@@ -300,13 +325,31 @@ def cmd_live(args):
                 _, _, meta = fit_all(connect())
                 print(f"retrained: {meta['minutes']} minutes in {meta['seconds']}s", flush=True)
             if os.path.getmtime(MODEL) != loaded:    # new model (retrained here or by `ml.py fit`)
-                model, names = load_model()
+                model, names, until = load_model()
                 loaded = os.path.getmtime(MODEL)
-                predict_range(connect(), model, names, now - BACKFILL, now)
-                print("model reloaded, last days re-predicted", flush=True)
-            predict_range(connect(), model, names, now - LIVE_SPAN, now)
+                print("model reloaded", flush=True)
+            predict_range(connect(), model, names, max(now - LIVE_SPAN, until), now, until)
         except Exception as e:  # keep the service alive; the next pass retries
             print(f"error: {e!r}", flush=True)
+
+
+def cmd_replay(args):
+    """Weekly walk-forward over the history, then the live model takes over from its cut-off."""
+    ensure_table()
+    _, _, live_until = load_model()
+    first = time.mktime(time.strptime(args.since, "%Y-%m-%d")) + RETRAIN_HOUR * 3600
+    t0 = time.time()
+    ts, X, y, names = build_dataset(connect(), start=first - TRAIN_DAYS * DAY, end=live_until, rules=False)
+    print(f"dataset: {len(ts)} minutes ({time.time() - t0:.0f}s)", flush=True)
+    cut = first
+    while cut < live_until:
+        nxt = min(time.mktime(time.localtime(cut + 7 * DAY + 3600)[:3] + (RETRAIN_HOUR, 0, 0, 0, 0, -1)), live_until)
+        m = (ts >= cut - TRAIN_DAYS * DAY) & (ts < cut)
+        model = fit_model(X[m], y[m])
+        n = predict_range(connect(), model, names, cut, nxt, cut)
+        print(f"{time.strftime('%d/%m %H:%M', time.localtime(cut))} -> {time.strftime('%d/%m %H:%M', time.localtime(nxt))}: "
+              f"trained on {m.sum()} min, classified {n}", flush=True)
+        cut = nxt
 
 
 def main():
@@ -319,6 +362,9 @@ def main():
     p.set_defaults(fn=cmd_train)
     sub.add_parser("fit").set_defaults(fn=cmd_fit)
     sub.add_parser("live").set_defaults(fn=cmd_live)
+    p = sub.add_parser("replay")
+    p.add_argument("--since", default="2026-11-20")
+    p.set_defaults(fn=cmd_replay)
     args = ap.parse_args()
     args.fn(args)
 

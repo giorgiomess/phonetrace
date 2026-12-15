@@ -103,6 +103,11 @@ main { max-width: 1200px; margin: 0 auto; padding: 16px; display: grid; gap: 16p
       <button data-tab="live">Connessioni live</button>
     </div>
     <span class="muted">·</span>
+    <div class="tabs" title="Quale sistema produce la timeline principale">
+      <button data-source="ml">Stima ML</button>
+      <button data-source="rules">Regole</button>
+    </div>
+    <span class="muted">·</span>
     <button data-range="3h">3 ore</button>
     <button data-range="today" class="on">Oggi</button>
     <button data-range="24h">24 ore</button>
@@ -121,7 +126,7 @@ main { max-width: 1200px; margin: 0 auto; padding: 16px; display: grid; gap: 16p
     <div class="strip" id="strip"></div>
     <div class="ticks" id="ticks"></div>
     <div id="mlWrap" class="hidden">
-      <div class="sub">Stima del modello ML · modalità ombra <span id="mlInfo"></span></div>
+      <div class="sub"><span id="altLabel"></span> <span id="mlInfo"></span></div>
       <div class="tl truth" id="mlTl"></div>
     </div>
     <div id="truthWrap" class="hidden">
@@ -143,7 +148,7 @@ main { max-width: 1200px; margin: 0 auto; padding: 16px; display: grid; gap: 16p
   </div>
 
   <section class="card hidden" id="evalCard">
-    <h2>Accuratezza · periodo di training</h2>
+    <h2>Accuratezza rispetto a Comandi Rapidi</h2>
     <div id="evalBody"></div>
   </section>
 
@@ -185,6 +190,8 @@ const color = (lb) => {
 let LABELS = {};
 let range = { mode: "today", from: 0, to: 0 };
 let tab = "timeline";
+// which system drives the main timeline: the learned model (default) or the rules
+let source = (() => { try { return localStorage.getItem("pt-source") || "ml"; } catch (e) { return "ml"; } })();
 let selected = null;   // {from, to, title} or null = whole range
 let timer = null;
 
@@ -227,11 +234,16 @@ function setRangeButtons() {
 async function loadTimeline() {
   const live = computeRange();
   const q = `from=${range.from}&to=${range.to}`;
-  const [sessions, windows, truthIv, ev, mlw, mlMeta] = await Promise.all([api(`/api/sessions?${q}`), api(`/api/windows?${q}`),
-    api(`/api/truth_intervals?${q}`), api(`/api/eval?${q}`), api(`/api/ml_windows?${q}`), api("/api/ml_meta")]);
+  const [rulesS, mlS, windows, truthIv, ev, mlw, mlMeta] = await Promise.all([api(`/api/sessions?${q}`),
+    api(`/api/sessions?${q}&source=ml`), api(`/api/windows?${q}`), api(`/api/truth_intervals?${q}`),
+    api(`/api/eval?${q}`), api(`/api/ml_windows?${q}`), api("/api/ml_meta")]);
+  // no model output yet in this range (e.g. before the model existed): fall back to the rules
+  const useML = source === "ml" && mlS.length > 0;
+  const sessions = useML ? mlS : rulesS;
   renderStats(sessions);
-  renderTimeline(sessions, windows, live);
-  renderML(mlw, mlMeta);
+  renderTimeline(sessions, windows, live, useML ? mlw : null);
+  if (useML) renderAlt(rulesS, "Stima a regole (confronto)");
+  else renderML(mlw, mlMeta);
   renderTruth(truthIv);
   renderEval(ev);
   renderLog(sessions);
@@ -261,7 +273,8 @@ function renderStats(sessions) {
   ].map(([l, v, s]) => `<div class="stat"><div class="l">${l}</div><div class="v">${esc(v)}</div><div class="l">${esc(s)}</div></div>`).join("");
 }
 
-function renderTimeline(sessions, windows, live) {
+function renderTimeline(sessions, windows, live, mlw) {
+  const mlAt = new Map((mlw || []).map((r) => [r.ts, r]));
   const span = range.to - range.from;
   const pct = (ts) => ((ts - range.from) / span) * 100;
   const tl = $("tl"); tl.innerHTML = "";
@@ -286,12 +299,15 @@ function renderTimeline(sessions, windows, live) {
     const el = document.createElement("div");
     el.className = "bar";
     el.style.left = pct(x.ts) + "%"; el.style.width = w + "%"; el.style.height = Math.max(h * 100, 3) + "%";
-    el.style.background = x.kind === "rest" ? "var(--rest)" : color(x.state);
+    const m = mlAt.get(x.ts);
+    el.style.background = m ? (m.state === "rest" ? "var(--rest)" : color(m.state))
+      : x.kind === "rest" ? "var(--rest)" : color(x.state);
+    const mlLine = m ? `<b>Modello ML: ${esc(m.state === "rest" ? "riposo" : title(m.state))} ${Math.round(m.conf * 100)}%</b><br>regole: ` : "";
     const d = x.detail || {};
     const det = Object.entries(d).filter(([k]) => !k.startsWith("_")).map(([k, v]) => `${esc(title(k))} ${v}`).join(", ");
     const why = d._bg ? `<br>risveglio in background: ${esc(title(d._bg))}`
       : d._raw && x.kind === "rest" ? `<br>attività breve di ${esc(title(d._raw))} considerata background` : "";
-    el.dataset.tip = `${hm(x.ts)} · ${esc(x.kind === "rest" ? (x.state === "idle" ? "nessun traffico" : "background") : title(x.state))}<br>${bytes(x.bytes)} · ${x.new_flows} nuove conn.` + why + (det ? `<br><span style="opacity:.75">punteggi: ${det}</span>` : "");
+    el.dataset.tip = `${hm(x.ts)} · ${mlLine}${esc(x.kind === "rest" ? (x.state === "idle" ? "nessun traffico" : "background") : title(x.state))}<br>${bytes(x.bytes)} · ${x.new_flows} nuove conn.` + why + (det ? `<br><span style="opacity:.75">punteggi: ${det}</span>` : "");
     strip.appendChild(el);
   }
   // ticks
@@ -308,10 +324,24 @@ function renderTimeline(sessions, windows, live) {
     + `<span><span class="dot" style="background:var(--rest)"></span>Riposo</span>`;
 }
 
+// the comparison strip when the model drives the timeline: the rules' sessions
+function renderAlt(sessions, label) {
+  $("mlWrap").classList.toggle("hidden", !sessions.length);
+  $("altLabel").textContent = label; $("mlInfo").textContent = "";
+  const span = range.to - range.from, pct = (ts) => ((ts - range.from) / span) * 100;
+  $("mlTl").innerHTML = sessions.map((s) => {
+    const [a, b] = clip(s); if (b <= a) return "";
+    const isRest = s.kind === "rest";
+    return `<div class="seg${isRest ? " rest" : ""}" style="left:${pct(a)}%;width:${Math.max(pct(b) - pct(a), 0.15)}%;${isRest ? "" : `background:${color(s.state)}`}"
+      data-tip="${hm(s.ts_start)} → ${hm(s.ts_end)} · ${mins(s.windows)}<br><b>${esc(s.title)}</b> (regole)"></div>`;
+  }).join("");
+}
+
 // learned model, per minute, merged into runs of the same state
 function renderML(rows, meta) {
   $("mlWrap").classList.toggle("hidden", !rows.length);
   if (!rows.length) return;
+  $("altLabel").textContent = "Stima del modello ML (confronto)";
   const span = range.to - range.from, pct = (ts) => ((ts - range.from) / span) * 100;
   const runs = [];
   for (const r of rows) {
@@ -363,7 +393,7 @@ function renderMLEval(ml) {
   const apps = Object.entries(ml.apps).sort((a, b) => b[1].truth_min - a[1].truth_min);
   const f1 = (r) => r ? r.f1.toFixed(2) : "—";
   return `<p class="muted" style="margin:14px 0 6px">Regole contro modello ML sugli stessi <b style="color:var(--text)">${ml.windows} min</b>
-    mai visti dal modello (dalle ${hm(ml.from)}): macro-F1 regole <b style="color:var(--text)">${ml.rules.macro_f1.toFixed(2)}</b>
+    mai visti in addestramento dal modello che li ha classificati: macro-F1 regole <b style="color:var(--text)">${ml.rules.macro_f1.toFixed(2)}</b>
     · ML <b style="color:var(--text)">${ml.macro_f1.toFixed(2)}</b></p>
     <div class="evalrow muted"><div></div><div>F1 regole</div><div>F1 ML</div><div style="text-align:right">min reali</div></div>`
     + apps.map(([a, r]) => `<div class="evalrow"><div>${esc(title(a))}</div>
@@ -447,6 +477,14 @@ document.addEventListener("mousemove", (e) => {
   tip.innerHTML = t.dataset.tip; tip.style.display = "block";
   const x = Math.min(e.clientX + 12, innerWidth - tip.offsetWidth - 8);
   tip.style.left = x + "px"; tip.style.top = (e.clientY + 14) + "px";
+});
+
+const setSourceButtons = () => document.querySelectorAll("[data-source]").forEach((b) => b.classList.toggle("on", b.dataset.source === source));
+setSourceButtons();
+document.querySelectorAll("[data-source]").forEach((b) => b.onclick = () => {
+  source = b.dataset.source; selected = null; setSourceButtons();
+  try { localStorage.setItem("pt-source", source); } catch (e) { /* private mode: not remembered */ }
+  refresh();
 });
 
 document.querySelectorAll("[data-range]").forEach((b) => b.onclick = () => {

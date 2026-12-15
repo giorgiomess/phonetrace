@@ -42,7 +42,7 @@ flowchart LR
         nf["NFLOG: DNS answers +<br/>first packets of :443"] --> ts["tshark<br/>DNS · TLS SNI · QUIC SNI"] --> db
         db --> lab["labelling<br/>SNI/DNS · ASN · ports<br/>→ signatures.toml"]
         lab --> rules["per-minute windows<br/>rules + smoothing<br/>→ sessions"]
-        lab --> ml["ML classifier<br/>(shadow mode)"]
+        lab --> ml["ML classifier<br/>(main estimate)"]
         rules --> ui["web UI :8790"]
         ml --> ui
     end
@@ -123,10 +123,18 @@ state of each minute from about 460 features computed from the same raw windows:
   wakes up in bursts;
 - time of day and totals.
 
-It runs in **shadow mode** next to the rules: a second strip on the timeline, compared with the
-rules only on minutes it was not trained on. It retrains itself weekly at 04:00. Training takes
-a couple of minutes on two cores of an i5-6500T at minimum priority, with ~500 MB of RAM; no GPU
-is needed for ~50k labelled minutes.
+The model first ran for three weeks in **shadow mode** next to the rules; since it beat them on
+every week it had not seen, it drives the timeline and the rules are shown as a comparison strip
+(a switch in the UI turns them back on).
+
+- It **retrains itself weekly** at 04:00 on a **rolling 6-week window** (~50k labelled minutes):
+  memory stays bounded and the model follows iOS and app updates instead of old habits.
+- Every minute is classified **once**, by the model in service at that time, and stores that
+  model's training cut-off (`model_until`). A later model never rewrites minutes it was trained
+  on, so the accuracy shown in the UI is always measured on minutes the classifying model had
+  never seen. `ml.py replay` rebuilds the history the same way, week by week.
+- Training takes about 5 minutes on two cores of an i5-6500T at minimum priority, with ~650 MB of
+  RAM; no GPU is needed.
 
 ## Results
 
@@ -137,7 +145,28 @@ tuned or trained on. Macro-F1 averages the F1 of each instrumented app, ±1 minu
 week to week (0.43–0.58). Strong on heavy apps (Reddit 0.92, IMO 0.89, Instagram 0.82), weak on
 chat apps used quietly (Telegram 0.66, WhatsApp 0.50).
 
-**Learned classifier vs rules**, trained on the first 19 days, tested on the next 8
+**Learned classifier vs rules, walk-forward** (the headline result). The weekly retraining was
+replayed exactly: each week is classified by a model trained only on the weeks before it, and the
+rules (frozen) are scored on the same minutes. 21k unseen minutes, 27 Nov – 14 Dec:
+
+| | Rules | ML |
+|---|---|---|
+| **macro-F1** (±1 min) | 0.60 | **0.84** |
+| macro-F1, exact minute | 0.54 | **0.77** |
+| Telegram | 0.72 | **0.96** |
+| Instagram | 0.85 | **0.95** |
+| WhatsApp | 0.49 | **0.88** |
+| IMO | 0.88 | **0.97** |
+| YouTube | 0.77 | **0.99** |
+| Spotify | 0.43 | **0.79** |
+| "an app is in use": minutes found | 80% | **96%** |
+| "in use" said wrongly | 11% | **4%** |
+
+Week by week the model went 0.77 → 0.85 → 0.89 as its training data grew, while the rules stayed
+between 0.53 and 0.60. Where the two disagree, the model is right ten times as often (3,281
+minutes against 347).
+
+The first experiment, before shadow mode: trained on the first 19 days, tested on the next 8
 (10k minutes):
 
 | | Rules | ML |
@@ -297,17 +326,19 @@ pt.py tune [--apply]                         grid-search parameters -> data/para
 
 .venv/bin/python ml.py build                 per-minute features + truth -> data/features.npz
 .venv/bin/python ml.py train --split DATE    train before DATE, test after, against the rules
-.venv/bin/python ml.py fit                   train on all the truth -> data/model.pkl
-.venv/bin/python ml.py live                  shadow mode (what phonetrace-ml.service runs)
+.venv/bin/python ml.py fit                   train on the last 6 weeks of truth -> data/model.pkl
+.venv/bin/python ml.py live                  live classification (what phonetrace-ml.service runs)
+.venv/bin/python ml.py replay [--since D]    rebuild the ML history week by week, walk-forward
 ```
 
 ## Web UI and API
 
 `http://<server>:8790/` shows, for a day or the last hours:
 
-- the session timeline (rules), with a per-minute traffic strip whose tooltips explain each
-  decision (scores, background wake-ups);
-- the ML model's strip and the Shortcuts truth underneath, to compare the three;
+- the session timeline from the ML model (or from the rules, with the switch in the header), with
+  a per-minute traffic strip whose tooltips explain each decision (model probability, rule
+  scores, background wake-ups);
+- the other system's strip and the Shortcuts truth underneath, to compare the three;
 - a log of sessions ("estimated activity on Instagram"), time per app, accuracy against the truth
   (rules vs ML only on minutes unseen by the model) and the hosts behind any selected session;
 - a live tab with the latest connections, their hostname, label and bytes.

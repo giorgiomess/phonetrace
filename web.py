@@ -3,14 +3,17 @@
 
   GET /                          timeline page (static/index.html)
   GET /api/labels                label -> {title, kind}
-  GET /api/sessions?from=&to=    sessions overlapping [from, to) (epoch seconds)
+  GET /api/sessions?from=&to=[&source=ml]
+                                 sessions overlapping [from, to) (epoch seconds), from the
+                                 rule system (default) or from the learned model
   GET /api/windows?from=&to=     per-minute windows
   GET /api/hosts?from=&to=       top hosts by traffic in [from, to)
   GET /api/flows?limit=          most recent connections (live log)
   GET /api/truth?app=&e=open|close   record a ground-truth event (iOS Shortcuts)
   GET /api/truth_intervals?from=&to= ground-truth app intervals
   GET /api/eval?from=&to=        per-app precision/recall against the ground truth
-                                 (+ "ml": the learned model, only on minutes it was not trained on)
+                                 (+ "ml": the learned model, only on minutes the model that
+                                 classified them was not trained on, and the rules on the same minutes)
   GET /api/ml_windows?from=&to=  per-minute states of the learned model (shadow mode)
   GET /api/ml_meta               when/what the model was trained on
 """
@@ -58,8 +61,47 @@ def api_labels(qs):
 
 def api_sessions(qs):
     frm, to = rng(qs)
+    if qs.get("source", ["rules"])[0] == "ml":
+        return ml_sessions(frm, to)
     return query("SELECT ts_start, ts_end, state, kind, title, bytes, new_flows, conf, windows, bg_windows "
                  "FROM sessions WHERE ts_end > ? AND ts_start < ? ORDER BY ts_start", (frm, to))
+
+
+def ml_sessions(frm, to):
+    """Runs of equal per-minute model states -> sessions shaped like the rules' ones.
+    A lone rest minute inside one app's run is folded into it (display only:
+    evaluation uses the raw minutes)."""
+    try:
+        rows = query("SELECT m.ts, m.state, m.conf, w.bytes, w.new_flows FROM ml_windows m "
+                     "LEFT JOIN windows w ON w.ts = m.ts WHERE m.ts >= ? AND m.ts < ? ORDER BY m.ts",
+                     (frm - 60, to))
+    except sqlite3.OperationalError:
+        return []
+    for i in range(1, len(rows) - 1):
+        a, b, c = rows[i - 1], rows[i], rows[i + 1]
+        if (b["state"] == "rest" and a["state"] == c["state"] != "rest"
+                and b["ts"] - a["ts"] == 60 and c["ts"] - b["ts"] == 60):
+            b["state"] = a["state"]
+    sigs = labels.Signatures()
+    title = lambda s: "Riposo" if s == "rest" else "Navigazione web / altro" if s == "web" else \
+        sigs.labels.get(s, {}).get("title", s)
+    out = []
+    for r in rows:
+        cur = out[-1] if out else None
+        if cur and cur["state"] == r["state"] and r["ts"] == cur["ts_end"]:
+            cur["ts_end"] += 60
+        else:
+            cur = {"ts_start": r["ts"], "ts_end": r["ts"] + 60, "state": r["state"],
+                   "kind": "rest" if r["state"] == "rest" else "app", "title": title(r["state"]),
+                   "bytes": 0, "new_flows": 0, "conf": 0.0, "windows": 0, "bg_windows": 0}
+            out.append(cur)
+        cur["bytes"] += r["bytes"] or 0
+        cur["new_flows"] += r["new_flows"] or 0
+        cur["conf"] += r["conf"] or 0
+        cur["windows"] += 1
+    for c in out:
+        c["conf"] /= c["windows"]
+    return [c for c in out if c["ts_end"] > frm]
 
 
 def api_windows(qs):
@@ -134,17 +176,15 @@ def api_eval(qs):
     out = {}
     try:
         out = truth.eval_range(db, frm, to) or {}
-        # the model is only judged on minutes after its training data: the rest it has seen
-        unseen = max(frm, api_ml_meta(qs).get("trained_until", to))
-        if out and unseen < to:
-            tr = truth.truth_over(db, unseen, to)
-            if tr:
-                pred = dict(db.execute("SELECT ts, state FROM ml_windows WHERE ts >= ? AND ts < ?", (unseen, to)))
-                if pred:
-                    out["ml"] = truth.evaluate(tr, pred)
-                    out["ml"]["from"] = unseen
-                    # the rules on exactly the same minutes, for a fair comparison
-                    out["ml"]["rules"] = truth.evaluate(tr, truth.pred_from_sessions(db, unseen, to))
+        # the model is only judged on minutes its classifying model had not seen in training
+        pred = dict(db.execute("SELECT ts, state FROM ml_windows WHERE ts >= ? AND ts < ? "
+                               "AND model_until IS NOT NULL AND ts >= model_until", (frm, to)))
+        tr = {w: t for w, t in truth.truth_over(db, frm, to).items() if w in pred} if pred else {}
+        if tr:
+            out["ml"] = truth.evaluate(tr, pred)
+            out["ml"]["from"] = min(tr)
+            # the rules on exactly the same minutes, for a fair comparison
+            out["ml"]["rules"] = truth.evaluate(tr, truth.pred_from_sessions(db, min(tr), max(tr) + 60))
         return out
     except sqlite3.OperationalError:     # no ml_windows yet
         return out

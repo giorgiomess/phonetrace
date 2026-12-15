@@ -1,5 +1,5 @@
 [Unit]
-Description=phonetrace ML shadow mode (learned per-minute classifier)
+Description=phonetrace ML classifier (learned per-minute app usage)
 After=phonetrace-collector.service
 Wants=phonetrace-collector.service
 

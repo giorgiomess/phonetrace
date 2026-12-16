@@ -15,6 +15,7 @@ merged into sessions.
 """
 import json
 import math
+import bisect
 import os
 import time
 from collections import defaultdict
@@ -53,7 +54,9 @@ SHARED_TO_APPS = {
     "google": {"youtube", "gmail", "google-maps"},
     "microsoft": {"outlook", "teams"},
 }
-WEB_LABELS = {"apple-search", "cdn", "unknown"}   # evidence of browsing
+# evidence of browsing; the icons of a history page are not visits to those sites, but they
+# do mean Safari is open on that page (the Shortcuts truth says "web" in those minutes)
+WEB_LABELS = {"apple-search", "cdn", "unknown", "history-preview"}
 REST_STATES = {"idle", "background"}
 
 
@@ -102,6 +105,8 @@ def label_pending(db, sigs=None, asn=None, rebuild=False):
         db.execute("DELETE FROM flow_labels")
     db.executemany("INSERT OR REPLACE INTO flow_labels VALUES (?,?,?,?,?,?,?,?,?)", out)
     inherit_call_media(db, sigs, [r[0] for r in rows])
+    if rebuild:
+        mark_previews(db, sigs, 0, time.time() - PREVIEW_SETTLE)
     db.execute("COMMIT")
     return len(out)
 
@@ -128,6 +133,111 @@ def inherit_call_media(db, sigs, ids):
             if app:
                 db.execute("UPDATE flow_labels SET label = ?, kind = ?, host_src = 'call-p2p' WHERE flow_id = ?",
                            (app, sigs.kind(app), fid))
+
+
+# --- history previews ------------------------------------------------------------
+# Pages that list visited sites make Safari fetch every site's icon at once: one short
+# connection per site, all in the same second or two. Those are not visits. Google
+# "My Activity" (myactivity.google.com, CNAME history.l.google.com) is one.
+
+PREVIEW_TRIGGERS = ("myactivity.google.com", "history.l.google.com")
+PREVIEW_LABEL = "history-preview"   # in WEB_LABELS: still browsing, just not those sites
+PREVIEW_CANDIDATES = ("unknown", "cdn")   # labels that would otherwise count as browsing
+PREVIEW_SPAN = 30            # s after the page (or after the last preview) in which previews arrive
+PREVIEW_LEAD = 2             # s a preview may precede the page event we see (DNS/TLS ordering)
+PREVIEW_GAP = 3              # s between consecutive sites of one burst
+PREVIEW_MIN_SITES = 3        # sites in a burst: one site right after the page is a click, not a preview
+PREVIEW_MAX_FLOWS = 3        # connections per site (QUIC attempt + TCP fallback + http->https)
+PREVIEW_MAX_BYTES = 1 << 20  # per site: Safari may fetch the whole page to find its icon
+PREVIEW_STRAY_BYTES = 128 << 10  # a straggler after the burst is one icon (iCloud Private Relay is not)
+PREVIEW_FOLLOWUP = 600       # s: a site contacted again within this was really visited
+PREVIEW_SESSION_GAP = 300    # s between page events of one stay on the page
+PREVIEW_SETTLE = PREVIEW_FOLLOWUP + 2 * PREVIEW_SPAN   # how old a page event must be to be judged
+
+_SLD = {"co", "com", "ac", "gv", "gov", "org", "net", "edu", "or", "ne", "go"}
+
+
+def site_of(host):
+    """Registrable domain, roughly: cdn.images.example.com -> example.com, www.example.gv.at -> example.gv.at."""
+    parts = host.lower().rstrip(".").split(".")
+    n = 3 if len(parts) >= 3 and len(parts[-1]) == 2 and parts[-2] in _SLD else 2
+    return ".".join(parts[-n:])
+
+
+def find_previews(events, flows):
+    """events: sorted page-event times; flows: (id, ts, host, label, bytes) sorted by ts,
+    covering the stays on the page plus PREVIEW_FOLLOWUP after them. -> set of flow ids."""
+    marked = set()
+    stays = []
+    for t in events:
+        if stays and t - stays[-1][1] <= PREVIEW_SESSION_GAP:
+            stays[-1][1] = t
+        else:
+            stays.append([t, t])
+    times = [f[1] for f in flows]
+    for t0, t1 in stays:
+        a, b = t0 - PREVIEW_LEAD, t1 + 2 * PREVIEW_SPAN
+        inside = flows[bisect.bisect_left(times, a):bisect.bisect_right(times, b)]
+        after = flows[bisect.bisect_right(times, b):bisect.bisect_right(times, b + PREVIEW_FOLLOWUP)]
+        followed = {site_of(f[2]) for f in after}
+        by_site = defaultdict(list)
+        for f in inside:
+            by_site[site_of(f[2])].append(f)
+        # sites that look like an icon fetch: few short connections, nothing afterwards
+        ok = {st: fl for st, fl in by_site.items()
+              if st not in followed and len(fl) <= PREVIEW_MAX_FLOWS
+              and sum(f[4] for f in fl) <= PREVIEW_MAX_BYTES
+              and all(f[3] in PREVIEW_CANDIDATES for f in fl)}
+        firsts = sorted((fl[0][1], st) for st, fl in ok.items())
+        # bursts: >= PREVIEW_MIN_SITES sites a few seconds apart, while the page is open (scrolling
+        # reuses the open connection to the page: a later burst need not follow a visible event)
+        confirmed, last = set(), None
+        i = 0
+        while i < len(firsts):
+            j = i
+            while j + 1 < len(firsts) and firsts[j + 1][0] - firsts[j][0] <= PREVIEW_GAP:
+                j += 1
+            start = firsts[i][0]
+            if j - i + 1 >= PREVIEW_MIN_SITES and start <= t1 + PREVIEW_SPAN:
+                confirmed.update(st for _, st in firsts[i:j + 1])
+                last = firsts[j][0]
+            elif last is not None and start - last <= PREVIEW_SPAN:
+                # stragglers of a confirmed burst (icons of rows scrolled into view)
+                small = [st for _, st in firsts[i:j + 1] if sum(f[4] for f in ok[st]) <= PREVIEW_STRAY_BYTES]
+                confirmed.update(small)
+                if small:
+                    last = firsts[j][0]
+            i = j + 1
+        for st in confirmed:
+            marked.update(f[0] for f in ok[st])
+    return marked
+
+
+def mark_previews(db, sigs, start, end):
+    """Relabel the icon fetches of history pages in [start, end) as PREVIEW_LABEL.
+    `end` must be at least PREVIEW_SETTLE in the past. Caller handles the transaction."""
+    trig = ",".join("?" * len(PREVIEW_TRIGGERS))
+    events = sorted(r[0] for r in db.execute(
+        f"SELECT ts FROM dns WHERE ts >= ? AND ts < ? AND qname IN ({trig}) "
+        f"UNION SELECT f.ts_start FROM flows f JOIN flow_labels l ON l.flow_id = f.id "
+        f"WHERE f.ts_start >= ? AND f.ts_start < ? AND l.host IN ({trig})",
+        (start - PREVIEW_SPAN, end, *PREVIEW_TRIGGERS, start - PREVIEW_SPAN, end, *PREVIEW_TRIGGERS)))
+    if not events:
+        return 0
+    flows = db.execute(
+        "SELECT f.id, f.ts_start, l.host, coalesce(l.label, 'unknown'), "
+        "       max(coalesce(f.bytes_up, 0) + coalesce(f.bytes_down, 0), "
+        "           (SELECT coalesce(sum(b.bytes_up + b.bytes_down), 0) FROM flow_bytes b WHERE b.flow_id = f.id)) "
+        "FROM flows f JOIN flow_labels l ON l.flow_id = f.id "
+        "WHERE f.ts_start >= ? AND f.ts_start < ? AND l.host IS NOT NULL AND f.dport IS NOT 53 "
+        "ORDER BY f.ts_start",
+        (events[0] - PREVIEW_LEAD, events[-1] + 2 * PREVIEW_SPAN + PREVIEW_FOLLOWUP)).fetchall()
+    # a flow already marked keeps its candidate status on a re-run
+    flows = [(i, t, h, "unknown" if lb == PREVIEW_LABEL else lb, b) for i, t, h, lb, b in flows]
+    ids = [i for i in find_previews(events, flows)]
+    db.executemany("UPDATE flow_labels SET label = ?, kind = ?, host_src = 'preview' WHERE flow_id = ?",
+                   [(PREVIEW_LABEL, sigs.kind(PREVIEW_LABEL), i) for i in ids])
+    return len(ids)
 
 
 # --- windows -------------------------------------------------------------------
@@ -326,6 +436,10 @@ def run(db, full=False, now=None):
     if first is None:
         return 0
     start = first if full else max(first, now - RECOMPUTE)
+    # icon fetches of history pages, once it is clear nobody went on to visit those sites
+    db.execute("BEGIN")
+    mark_previews(db, sigs, start, now - PREVIEW_SETTLE)
+    db.execute("COMMIT")
     # never cut a session in half: restart from the beginning of the one we land in
     row = db.execute("SELECT min(ts_start) FROM sessions WHERE ts_end > ?", (start,)).fetchone()
     if row[0] is not None and not full:

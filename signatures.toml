@@ -164,6 +164,11 @@ title = "Analytics / ads / telemetry"
 kind = "shared"
 title = "Generic CDN"
 
+[labels.history-preview]
+kind = "system"
+title = "Anteprime cronologia (icone dei siti)"
+# set by analyze.mark_previews, not by a rule: the icon burst of Google "My Activity"
+
 [labels.lan]
 kind = "system"
 title = "Rete di casa (server, UI phonetrace)"

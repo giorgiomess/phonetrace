@@ -85,6 +85,20 @@ their media straight to the other person's IP, on any network in any country, so
 name it. An unnamed high-port UDP flow that starts within 60 s of the app's own UDP call setup
 inherits the app's label (`inherit_call_media` in `analyze.py`).
 
+A second one handles **history pages**. Opening Google "My Activity" (`myactivity.google.com`,
+CNAME `history.l.google.com`) in Safari makes the phone fetch the icon of every site listed, all at
+once: within a second or two, a DNS A + HTTPS query and one short TLS connection per site, to
+sites that are then never contacted again. Those are not visits. While the page is open, a burst
+of at least 3 such sites (at most 3 connections and 1 MB each, nothing from the same site in the
+next 10 minutes) is relabelled `history-preview` (`mark_previews` in `analyze.py`), once the
+10 minutes have passed. The minutes themselves stay "web": the ground truth confirms Safari is
+in use, and counting the icons as browsing evidence is what keeps those minutes right.
+
+The burst alone is not a signature. Across the history, bursts of this shape with no history
+page around them are ordinary page loads (trackers and ads on many domains, links opened from
+Instagram, images in emails), so the rule only applies near a known history page. YouTube's
+history loads its thumbnails from YouTube's own servers and needs nothing.
+
 ### 3. Rules and sessions (`analyze.py`)
 
 Traffic is cut into one-minute windows. Each app gets a score

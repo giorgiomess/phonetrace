@@ -64,7 +64,11 @@ def connect():
 def label_list(sigs):
     # "lan" carries the Shortcuts automations' own calls to the web UI (one per truth
     # event): the measuring instrument, it would leak the answer into the features
-    return sorted(set(sigs.labels) - {"lan"}) + ["unknown"]
+    # history-page icons were "unknown" / "cdn" browsing before being told apart: same column
+    return sorted(set(sigs.labels) - {"lan", analyze.PREVIEW_LABEL}) + ["unknown"]
+
+
+ALIAS = {analyze.PREVIEW_LABEL: "unknown"}
 
 
 def raw_matrix(built, ts_list, lbls):
@@ -75,12 +79,12 @@ def raw_matrix(built, ts_list, lbls):
     b, n, g = np.zeros(shape, np.float32), np.zeros(shape, np.float32), np.zeros(shape, np.float32)
     for r, w in enumerate(ts_list):
         for lb, v in win.get(w, {}).items():
-            c = idx.get(lb)
+            c = idx.get(ALIAS.get(lb, lb))
             if c is None:
                 continue
-            b[r, c] = v["bytes"]
-            n[r, c] = v["new"]
-            g[r, c] = sum(1 for s in v["sizes"] if s >= BIG_FLOW)
+            b[r, c] += v["bytes"]
+            n[r, c] += v["new"]
+            g[r, c] += sum(1 for s in v["sizes"] if s >= BIG_FLOW)
     return b, n, g
 
 
